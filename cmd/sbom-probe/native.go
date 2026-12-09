@@ -10,10 +10,14 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"sort"
 	"strings"
 )
+
+// dpkgSource es la expresión con que Syft separa "Source: nombre (versión)"; Grype lee el calificador upstream.
+var dpkgSource = regexp.MustCompile(`(?P<name>\S+)( \((?P<version>.*)\))?`)
 
 type inventoryComponent struct {
 	Type      string `json:"type"`
@@ -23,20 +27,36 @@ type inventoryComponent struct {
 	PURL      string `json:"purl,omitempty"`
 }
 
+// osComponent es el sistema operativo de Linux, con la forma mínima. Tiene su propio tipo para que la lectura del
+// registro de Windows, que decodifica en inventoryComponent, no cambie.
+type osComponent struct {
+	Type        string `json:"type"`
+	BOMRef      string `json:"bom-ref"`
+	Name        string `json:"name"`
+	Version     string `json:"version,omitempty"`
+	Description string `json:"description,omitempty"`
+}
+
 func nativeInventory(ctx context.Context, root string) (json.RawMessage, error) {
 	var packages []inventoryComponent
+	var system *osComponent
 	var err error
 	switch runtime.GOOS {
 	case "windows":
 		packages, err = windowsPrograms(ctx)
 	case "linux":
-		packages, err = debianInventory(ctx, root)
+		packages, system, err = debianInventory(ctx, root)
 	default:
 		return nil, errors.New("el inventario nativo requiere Windows o Debian/Ubuntu; use el modo syft en este sistema")
 	}
 	if err != nil {
 		return nil, err
 	}
+	return inventoryDocument(system, packages)
+}
+
+// inventoryDocument arma el CycloneDX en cualquier sistema. Sin sistema operativo, los bytes son los de antes.
+func inventoryDocument(system *osComponent, packages []inventoryComponent) (json.RawMessage, error) {
 	sort.Slice(packages, func(i, j int) bool {
 		a, b := packages[i], packages[j]
 		if a.Name != b.Name {
@@ -50,12 +70,20 @@ func nativeInventory(ctx context.Context, root string) (json.RawMessage, error) 
 		}
 		return a.Publisher < b.Publisher
 	})
+	var components any = packages
+	if system != nil {
+		all := []any{system}
+		for _, item := range packages {
+			all = append(all, item)
+		}
+		components = all
+	}
 	document := struct {
-		Format     string               `json:"bomFormat"`
-		Spec       string               `json:"specVersion"`
-		Version    int                  `json:"version"`
-		Components []inventoryComponent `json:"components"`
-	}{"CycloneDX", "1.6", 1, packages}
+		Format     string `json:"bomFormat"`
+		Spec       string `json:"specVersion"`
+		Version    int    `json:"version"`
+		Components any    `json:"components"`
+	}{"CycloneDX", "1.6", 1, components}
 	content, err := json.Marshal(document)
 	if len(content) > maxSBOMBytes {
 		return nil, errors.New("el inventario supera el tamaño permitido")
@@ -63,15 +91,15 @@ func nativeInventory(ctx context.Context, root string) (json.RawMessage, error) 
 	return content, err
 }
 
-func debianInventory(ctx context.Context, root string) ([]inventoryComponent, error) {
+func debianInventory(ctx context.Context, root string) ([]inventoryComponent, *osComponent, error) {
 	status, err := os.Open(filepath.Join(root, "var/lib/dpkg/status"))
 	if err != nil {
-		return nil, fmt.Errorf("abrir el inventario dpkg: %w", err)
+		return nil, nil, fmt.Errorf("abrir el inventario dpkg: %w", err)
 	}
 	defer status.Close()
 	file, err := os.Open(filepath.Join(root, "etc/os-release"))
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer file.Close()
 	release := make(map[string]string)
@@ -83,12 +111,21 @@ func debianInventory(ctx context.Context, root string) ([]inventoryComponent, er
 		}
 	}
 	if err := scanner.Err(); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if release["ID"] == "" {
-		return nil, errors.New("falta ID en os-release")
+		return nil, nil, errors.New("falta ID en os-release")
 	}
-	return readDpkg(ctx, status, release["ID"], release["VERSION_ID"])
+	packages, err := readDpkg(ctx, status, release["ID"], release["VERSION_ID"])
+	if err != nil {
+		return nil, nil, err
+	}
+	system := &osComponent{Type: "operating-system", BOMRef: "os:" + release["ID"], Name: release["ID"],
+		Version: release["VERSION_ID"], Description: release["PRETTY_NAME"]}
+	if system.Version != "" {
+		system.BOMRef += "@" + system.Version
+	}
+	return packages, system, nil
 }
 
 func readDpkg(ctx context.Context, source io.Reader, distro, release string) ([]inventoryComponent, error) {
@@ -102,6 +139,13 @@ func readDpkg(ctx context.Context, source io.Reader, distro, release string) ([]
 			}
 			if release != "" {
 				q.Set("distro", distro+"-"+release)
+			}
+			if match := dpkgSource.FindStringSubmatch(fields["Source"]); match != nil {
+				upstream := match[dpkgSource.SubexpIndex("name")]
+				if version := match[dpkgSource.SubexpIndex("version")]; version != "" {
+					upstream += "@" + version
+				}
+				q.Set("upstream", upstream)
 			}
 			purl := "pkg:deb/" + url.PathEscape(distro) + "/" + url.PathEscape(fields["Package"]) + "@" + url.PathEscape(fields["Version"])
 			if query := q.Encode(); query != "" {
@@ -125,7 +169,7 @@ func readDpkg(ctx context.Context, source io.Reader, distro, release string) ([]
 		k, v, ok := strings.Cut(line, ": ")
 		if ok {
 			switch k {
-			case "Package", "Status", "Architecture", "Version":
+			case "Package", "Status", "Architecture", "Version", "Source":
 				fields[k] = v
 			}
 		}
