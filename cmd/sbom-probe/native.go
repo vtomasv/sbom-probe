@@ -79,10 +79,16 @@ func nativeInventory(ctx context.Context, root string) (json.RawMessage, error) 
 			return nil, err
 		}
 		return buildDocument(nativeTool(), system, packages)
+	case "darwin":
+		packages, system, err = macInventory(ctx, root)
+		if err != nil {
+			return nil, err
+		}
+		return buildDocument(nativeTool(), system, packages)
 	case "linux":
 		packages, system, err = debianInventory(ctx, root)
 	default:
-		return nil, errors.New("el inventario nativo requiere Windows o Debian/Ubuntu; use el modo syft en este sistema")
+		return nil, errors.New("el inventario nativo requiere Windows, macOS o Debian/Ubuntu; use el modo syft en este sistema")
 	}
 	if err != nil {
 		return nil, err
@@ -95,7 +101,7 @@ func inventoryDocument(system *osComponent, packages []inventoryComponent) (json
 	return buildDocument(nil, system, packages)
 }
 
-// buildDocument es inventoryDocument con metadata opcional (hoy solo Windows declara la herramienta).
+// buildDocument es inventoryDocument con metadata opcional (Windows y macOS declaran la herramienta).
 func buildDocument(metadata *documentMetadata, system *osComponent, packages []inventoryComponent) (json.RawMessage, error) {
 	sort.Slice(packages, func(i, j int) bool {
 		a, b := packages[i], packages[j]
