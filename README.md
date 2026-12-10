@@ -4,14 +4,14 @@ Sonda multiplataforma que ejecuta [Anchore Syft](https://github.com/anchore/syft
 
 [Instalación de la sonda](installer/README.md)
 
-## Instalación nativa 0.3.0
+## Instalación nativa 0.3.1
 
-En **Windows x64 o ARM64** abra el instalador `sbom-probe-setup-0.3.0-windows-<arquitectura>.exe` junto al perfil privado `equipo.sbom` entregado por el administrador del monitor. La tarea **SBOM Probe** envía el primer inventario al instalarse y vuelve a iniciarse en cada arranque.
+En **Windows x64 o ARM64** abra el instalador `sbom-probe-setup-0.3.1-windows-<arquitectura>.exe` junto al perfil privado `equipo.sbom` entregado por el administrador del monitor. La tarea **SBOM Probe** envía el primer inventario al instalarse y vuelve a iniciarse en cada arranque.
 
 En **Debian o Ubuntu con systemd** instale el paquete para su arquitectura y active el perfil:
 
 ```sh
-sudo apt install ./sbom-probe_0.3.0_amd64.deb
+sudo apt install ./sbom-probe_0.3.1_amd64.deb
 sudo sbom-probe-activar equipo.sbom
 ```
 
