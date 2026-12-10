@@ -9,11 +9,14 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strings"
+	"time"
 )
 
 //go:embed windows_install.ps1
 var installScript string
+
+//go:embed windows_inventory.ps1
+var inventoryScript string
 
 func powershell() string {
 	return filepath.Join(os.Getenv("SystemRoot"), "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
@@ -41,37 +44,34 @@ func windowsInstaller(action string, args []string) error {
 	return cmd.Run()
 }
 
-// Read both native registry views, including on ARM64. Do not invoke Win32_Product,
-// which can trigger MSI repairs. Emit UTF-8 so product names survive the pipe.
-func windowsPrograms(ctx context.Context) ([]inventoryComponent, error) {
-	const script = `$ErrorActionPreference='Stop'
-[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false)
-$items=foreach($view in 'Registry64','Registry32'){
- $reg=[Microsoft.Win32.RegistryKey]::OpenBaseKey('LocalMachine',$view)
- try {
-  $list=$reg.OpenSubKey('SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall')
-  if($null -ne $list){try{foreach($id in $list.GetSubKeyNames()){
-   $product=$list.OpenSubKey($id); if($null -eq $product){continue}
-   try{$name=$product.GetValue('DisplayName')
-    if($name){[pscustomobject]@{name=[string]$name;version=[string]$product.GetValue('DisplayVersion');publisher=[string]$product.GetValue('Publisher')}}
-   }finally{$product.Dispose()}
-  }}finally{$list.Dispose()}}
- }finally{$reg.Dispose()}
+// cimTimeout acota la lectura de CIM: en algunos equipos powershell.exe tarda minutos en partir. Sin ella, el
+// inventario sale igual, sin KB ni chasis, y lo dice por stderr.
+const cimTimeout = 4 * time.Minute
+
+// windowsInventory lee el registro en Go (programas de las dos vistas y de las sesiones, versión, tipo y Office) y,
+// aparte y con tope, los KB y el chasis por CIM. No llama a Win32_Product, que puede disparar reparaciones de MSI.
+func windowsInventory(ctx context.Context) ([]inventoryComponent, *osComponent, error) {
+	facts := withCIM(registryFacts(), readCIM(ctx))
+	system, programs := windowsComponents(facts)
+	return programs, system, nil
 }
-ConvertTo-Json -InputObject @($items | Sort-Object name,version,publisher -Unique) -Compress`
-	cmd := exec.CommandContext(ctx, powershell(), "-NoProfile", "-NonInteractive", "-Command", script)
-	output := &boundedBuffer{limit: maxSBOMBytes}
-	cmd.Stdout = output
+
+// readCIM corre el script embebido; emite UTF-8. Si falla o se pasa del tope, nil.
+func readCIM(ctx context.Context) *windowsCIM {
+	ctx, cancel := context.WithTimeout(ctx, cimTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, powershell(), "-NoProfile", "-NonInteractive", "-Command", inventoryScript)
+	output := &boundedBuffer{limit: 4 * 1024 * 1024}
+	stderr := &boundedBuffer{limit: 64 * 1024}
+	cmd.Stdout, cmd.Stderr = output, stderr
 	if err := cmd.Run(); err != nil {
-		return nil, fmt.Errorf("leer programas instalados del registro: %w", err)
+		fmt.Fprintf(os.Stderr, "aviso: inventario sin KB ni chasis: CIM no respondió (%v)\n", err)
+		return nil
 	}
-	var items []inventoryComponent
-	if err := json.Unmarshal(output.Bytes(), &items); err != nil {
-		return nil, err
+	var cim windowsCIM
+	if err := json.Unmarshal(output.Bytes(), &cim); err != nil {
+		fmt.Fprintf(os.Stderr, "aviso: inventario sin KB ni chasis: %v\n", err)
+		return nil
 	}
-	for i := range items {
-		items[i].Type = "application"
-		items[i].Name = strings.TrimSpace(items[i].Name)
-	}
-	return items, nil
+	return &cim
 }

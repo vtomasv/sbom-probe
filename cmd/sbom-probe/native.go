@@ -25,16 +25,47 @@ type inventoryComponent struct {
 	Version   string `json:"version,omitempty"`
 	Publisher string `json:"publisher,omitempty"`
 	PURL      string `json:"purl,omitempty"`
+	// Properties solo la usa Windows (programas instalados por usuario); sin ella, los bytes son los de antes.
+	Properties []property `json:"properties,omitempty"`
 }
 
-// osComponent es el sistema operativo de Linux, con la forma mínima. Tiene su propio tipo para que la lectura del
-// registro de Windows, que decodifica en inventoryComponent, no cambie.
+// property es una propiedad de CycloneDX. Las de la sonda van con el prefijo sbom-probe:.
+type property struct {
+	Name  string `json:"name"`
+	Value string `json:"value"`
+}
+
+// osComponent es el sistema operativo, con la forma mínima. Linux no lleva propiedades; Windows lleva build,
+// arquitectura, tipo de equipo, Office y el resumen de la lectura de usuarios.
 type osComponent struct {
-	Type        string `json:"type"`
-	BOMRef      string `json:"bom-ref"`
-	Name        string `json:"name"`
-	Version     string `json:"version,omitempty"`
-	Description string `json:"description,omitempty"`
+	Type        string     `json:"type"`
+	BOMRef      string     `json:"bom-ref"`
+	Name        string     `json:"name"`
+	Version     string     `json:"version,omitempty"`
+	Description string     `json:"description,omitempty"`
+	Properties  []property `json:"properties,omitempty"`
+}
+
+// toolComponent es la sonda en metadata.tools, con el modo de inventario declarado.
+type toolComponent struct {
+	Type       string     `json:"type"`
+	Name       string     `json:"name"`
+	Version    string     `json:"version,omitempty"`
+	Properties []property `json:"properties,omitempty"`
+}
+
+type documentMetadata struct {
+	Tools struct {
+		Components []toolComponent `json:"components"`
+	} `json:"tools"`
+}
+
+// nativeTool declara la sonda y el modo native (O8 de sonda-windows-evaluacion en el embudo).
+func nativeTool() *documentMetadata {
+	metadata := &documentMetadata{}
+	metadata.Tools.Components = []toolComponent{{Type: "application", Name: "sbom-probe", Version: version,
+		Properties: []property{{Name: "sbom-probe:inventory_mode", Value: "native"}}}}
+	return metadata
 }
 
 func nativeInventory(ctx context.Context, root string) (json.RawMessage, error) {
@@ -43,7 +74,11 @@ func nativeInventory(ctx context.Context, root string) (json.RawMessage, error) 
 	var err error
 	switch runtime.GOOS {
 	case "windows":
-		packages, err = windowsPrograms(ctx)
+		packages, system, err = windowsInventory(ctx)
+		if err != nil {
+			return nil, err
+		}
+		return buildDocument(nativeTool(), system, packages)
 	case "linux":
 		packages, system, err = debianInventory(ctx, root)
 	default:
@@ -57,6 +92,11 @@ func nativeInventory(ctx context.Context, root string) (json.RawMessage, error) 
 
 // inventoryDocument arma el CycloneDX en cualquier sistema. Sin sistema operativo, los bytes son los de antes.
 func inventoryDocument(system *osComponent, packages []inventoryComponent) (json.RawMessage, error) {
+	return buildDocument(nil, system, packages)
+}
+
+// buildDocument es inventoryDocument con metadata opcional (hoy solo Windows declara la herramienta).
+func buildDocument(metadata *documentMetadata, system *osComponent, packages []inventoryComponent) (json.RawMessage, error) {
 	sort.Slice(packages, func(i, j int) bool {
 		a, b := packages[i], packages[j]
 		if a.Name != b.Name {
@@ -79,11 +119,12 @@ func inventoryDocument(system *osComponent, packages []inventoryComponent) (json
 		components = all
 	}
 	document := struct {
-		Format     string `json:"bomFormat"`
-		Spec       string `json:"specVersion"`
-		Version    int    `json:"version"`
-		Components any    `json:"components"`
-	}{"CycloneDX", "1.6", 1, components}
+		Format     string            `json:"bomFormat"`
+		Spec       string            `json:"specVersion"`
+		Version    int               `json:"version"`
+		Metadata   *documentMetadata `json:"metadata,omitempty"`
+		Components any               `json:"components"`
+	}{"CycloneDX", "1.6", 1, metadata, components}
 	content, err := json.Marshal(document)
 	if len(content) > maxSBOMBytes {
 		return nil, errors.New("el inventario supera el tamaño permitido")
