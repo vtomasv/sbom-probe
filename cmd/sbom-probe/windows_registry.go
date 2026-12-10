@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"os"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -53,7 +54,11 @@ func openKey(root syscall.Handle, path string, view uint32) (regKey, bool) {
 
 func (k regKey) close() { _ = syscall.RegCloseKey(k.h) }
 
+// subKeys enumera en un solo hilo del sistema: RegEnumKeyEx exige que las llamadas sucesivas vayan en el mismo
+// hilo (documentación de syscall), y una goroutine puede cambiar de hilo en medio del ciclo.
 func (k regKey) subKeys() []string {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
 	var names []string
 	buf := make([]uint16, 256)
 	for i := uint32(0); ; i++ {
