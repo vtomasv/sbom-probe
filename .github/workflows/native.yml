@@ -1,7 +1,7 @@
 name: Native installers
 on:
   push:
-    branches: ['pruebas/sondas-nativas-*']
+    branches: ['pruebas/sondas-nativas-*', 'windows-completo']
   workflow_call:
   workflow_dispatch:
 permissions:
@@ -27,6 +27,19 @@ jobs:
           name: native-installers
           path: dist/native/*
           if-no-files-found: error
+  macos:
+    # Modo nativo de macOS en un Mac de verdad: las pruebas con el macOS de juguete y la comparación con sw_vers.
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
+        with:
+          go-version: 1.27.4
+          cache: false
+      - run: go test -count=1 -v -run 'TestMac|TestPlist' ./cmd/sbom-probe/
+      - run: go test -count=1 ./...
   install:
     needs: build
     strategy:

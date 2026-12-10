@@ -4,18 +4,18 @@ Sonda multiplataforma que ejecuta [Anchore Syft](https://github.com/anchore/syft
 
 [Instalación de la sonda](installer/README.md)
 
-## Instalación nativa 0.2.0
+## Instalación nativa 0.3.0
 
-En **Windows x64 o ARM64** abra el instalador `sbom-probe-setup-0.2.0-windows-<arquitectura>.exe` junto al perfil privado `equipo.sbom` entregado por el administrador del monitor. La tarea **SBOM Probe** envía el primer inventario al instalarse y vuelve a iniciarse en cada arranque.
+En **Windows x64 o ARM64** abra el instalador `sbom-probe-setup-0.3.0-windows-<arquitectura>.exe` junto al perfil privado `equipo.sbom` entregado por el administrador del monitor. La tarea **SBOM Probe** envía el primer inventario al instalarse y vuelve a iniciarse en cada arranque.
 
 En **Debian o Ubuntu con systemd** instale el paquete para su arquitectura y active el perfil:
 
 ```sh
-sudo apt install ./sbom-probe_0.2.0_amd64.deb
+sudo apt install ./sbom-probe_0.3.0_amd64.deb
 sudo sbom-probe-activar equipo.sbom
 ```
 
-La recolección nativa lee dpkg en Linux y las vistas HKLM de aplicaciones instaladas en Windows. Los inventarios se envían con mTLS y un token del cliente. El perfil y la identidad persisten al actualizar. Una falla de entrega conserva la carga y el servicio vuelve a intentar a intervalos de uno a quince minutos. Para construir los cuatro instaladores ejecute `python3 installer/native.py` con Go y LLVM en PATH. La inscripción también admite `sbom-probe enroll -profile equipo.sbom -config config.json`.
+La recolección nativa lee dpkg en Linux; en Windows, el registro en Go (sistema con build, KB y chasis, programas de HKLM en las dos vistas y de cada sesión abierta, y Office Click-to-Run), sin PowerShell salvo para los KB y el chasis; y en macOS, SystemVersion.plist (lo que muestra sw_vers) y el Info.plist de cada .app de /Applications y de /Users/*/Applications. Windows y macOS declaran `sbom-probe:inventory_mode` = `native` en `metadata.tools`. Los inventarios se envían con mTLS y un token del cliente. El perfil y la identidad persisten al actualizar. Una falla de entrega conserva la carga y el servicio vuelve a intentar a intervalos de uno a quince minutos. Para construir los cuatro instaladores ejecute `python3 installer/native.py` con Go y LLVM en PATH. La inscripción también admite `sbom-probe enroll -profile equipo.sbom -config config.json`.
 
 ## Configuración
 
