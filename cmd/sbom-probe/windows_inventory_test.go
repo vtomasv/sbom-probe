@@ -260,3 +260,46 @@ func TestWithCIM(t *testing.T) {
 		t.Fatalf("con CIM: %+v", got)
 	}
 }
+
+// Nombres reales del repositorio de paquetes de un Windows 11 (17-12-2026): dos Teams registrados, de los que
+// Get-AppxPackage muestra solo el más nuevo.
+func TestPaquetesDeLaTienda(t *testing.T) {
+	programs := windowsPackages([]string{
+		"MSTeams_26304.1215.5447.8183_x64__8wekyb3d8bbwe",
+		"MSTeams_26334.1703.5459.7547_x64__8wekyb3d8bbwe",
+		"Claude_19.9903.0.0_x64__pzs8sxrjxfjjc",
+		"Claude_19.28495.1.0_x64__pzs8sxrjxfjjc",
+		"Microsoft.OutlookForWindows_1.2026.1201.200_x64__8wekyb3d8bbwe",
+		"Microsoft.OneDriveSync_26228.1122.3.0_neutral__8wekyb3d8bbwe",
+		"Microsoft.LanguageExperiencePackes-ES_26100.176.275.0_neutral_split.language-es_8wekyb3d8bbwe",
+		"nombre-que-no-calza",
+		"",
+	})
+	got := map[string]string{}
+	for _, p := range programs {
+		got[p.Name] = p.Version
+		if p.Type != "application" || p.Properties[0] != (property{windowsPrefix + "source", "appx"}) {
+			t.Fatalf("programa: %+v", p)
+		}
+	}
+	want := map[string]string{"MSTeams": "26334.1703.5459.7547", "Claude": "19.28495.1.0",
+		"Microsoft.OutlookForWindows": "1.2026.1201.200", "Microsoft.OneDriveSync": "26228.1122.3.0"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("paquetes: %v", got)
+	}
+	if len(windowsPackages(nil)) != 0 {
+		t.Fatal("sin paquetes debe dar ninguno")
+	}
+}
+
+func TestCompararVersiones(t *testing.T) {
+	cases := []struct {
+		a, b string
+		want int
+	}{{"19.28495.1.0", "19.9903.0.0", 1}, {"1.2", "1.2.0.0", 0}, {"1.0", "1.0.1", -1}, {"x", "0", 0}}
+	for _, c := range cases {
+		if got := compareVersions(c.a, c.b); got != c.want {
+			t.Fatalf("%s contra %s: %d", c.a, c.b, got)
+		}
+	}
+}

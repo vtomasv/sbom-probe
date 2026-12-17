@@ -27,6 +27,7 @@ const (
 	profileListPath     = `SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList`
 	productOptionsPath  = `SYSTEM\CurrentControlSet\Control\ProductOptions`
 	clickToRunPath      = `SOFTWARE\Microsoft\Office\ClickToRun\Configuration`
+	packageRepository   = `SOFTWARE\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\PackageRepository\Packages`
 	localSystemSID      = "S-1-5-18"
 	readingSessions     = "sesiones"
 	readingOwnProfile   = "propio"
@@ -231,6 +232,13 @@ func registryFacts() windowsFacts {
 	}
 	if key, ok := openKey(syscall.HKEY_LOCAL_MACHINE, productOptionsPath, keyWow64_64Key); ok {
 		facts.ProductType = productType(key.value("ProductType"))
+		key.close()
+	}
+	// Paquetes de la Tienda de todo el equipo: la clave se lee sin ser administrador (verificado el 17-12 en
+	// Windows 11; Get-AppxPackage -AllUsers, en cambio, exige administrador).
+	facts.Packages = []string{}
+	if key, ok := openKey(syscall.HKEY_LOCAL_MACHINE, packageRepository, keyWow64_64Key); ok {
+		facts.Packages = key.subKeys()
 		key.close()
 	}
 	if key, ok := openKey(syscall.HKEY_LOCAL_MACHINE, clickToRunPath, keyWow64_64Key); ok {
