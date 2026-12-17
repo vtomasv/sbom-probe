@@ -115,7 +115,21 @@ def main(paquete, servidor, arquitectura, evidencia=None):
             monitor.wait(timeout=40)
             if WINDOWS:
                 winreg.DeleteKey(winreg.HKEY_LOCAL_MACHINE,llave)
-                subprocess.run([paquete,"uninstall"],env=env,check=True,timeout=60)
+                # Se desinstala como lo hace el usuario (UninstallString, el exe instalado), y no debe quedar ni
+                # proceso ni ejecutable de la sonda en la carpeta: la carpeta debe poder borrarse.
+                with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE,r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\MonitorSBOMProbe") as k:
+                    desinstalar=winreg.QueryValueEx(k,"UninstallString")[0]
+                subprocess.run(desinstalar,env=env,check=True,timeout=60)
+                carpeta=Path(os.environ["ProgramFiles"])/"Monitor SBOM"
+                for i in range(30):
+                    vivos=subprocess.run(["powershell","-NoProfile","-Command",
+                        "@(Get-Process -Name 'sonda-*' -ErrorAction SilentlyContinue).Count"],capture_output=True,text=True).stdout.strip()
+                    restos=list(carpeta.glob("sonda-*.exe"))
+                    if vivos=="0" and not restos: break
+                    time.sleep(1)
+                assert vivos=="0", f"Quedan {vivos} procesos de la sonda tras desinstalar"
+                assert not restos, f"Quedan ejecutables tras desinstalar: {restos}"
+                print("Desinstalación limpia: sin procesos ni ejecutables de la sonda.",flush=True)
             else:
                 subprocess.run(["sudo","dpkg","-r","sbom-probe"],check=True)
 

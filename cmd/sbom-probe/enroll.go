@@ -58,7 +58,9 @@ func enroll(source, target string) error {
 	state := "state"
 	if previous, err := readConfig(target); err == nil {
 		if previous.ClientID != p.ClientID {
-			return errors.New("el equipo ya está inscrito para otro cliente")
+			return fmt.Errorf("este equipo ya está inscrito para otro cliente (%s) y el perfil es del cliente %s; "+
+				"para cambiarlo de cliente, desinstale la sonda, borre %s e instale de nuevo con el perfil nuevo",
+				previous.ClientID, p.ClientID, target)
 		}
 		state = previous.StateDir
 	} else if !errors.Is(err, os.ErrNotExist) {

@@ -6,10 +6,29 @@ try {
     $registro = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\MonitorSBOMProbe'
     if ($env:SBOM_SETUP_ACTION -eq 'uninstall') {
         $task = Get-ScheduledTask -TaskName 'SBOM Probe' -TaskPath '\' -ErrorAction SilentlyContinue
-        if ($task) { Stop-ScheduledTask -InputObject $task; Unregister-ScheduledTask -InputObject $task -Confirm:$false }
+        if ($task) {
+            Stop-ScheduledTask -InputObject $task
+            for ($i=0; $i -lt 30 -and (Get-ScheduledTask -TaskName 'SBOM Probe').State -eq 'Running'; $i++){Start-Sleep -Milliseconds 500}
+            Unregister-ScheduledTask -InputObject $task -Confirm:$false
+        }
         if (Test-Path $registro) { Remove-Item -LiteralPath $registro -Recurse -Force }
+        # Stop-ScheduledTask no siempre termina el proceso: se detiene cualquier sonda que corra desde la carpeta de
+        # instalación, menos este mismo desinstalador (que suele ser una de ellas, por UninstallString).
+        $prefijo = $homeDir.TrimEnd('\') + '\'
+        $propio = [int]$env:SBOM_SETUP_PID
+        $vivas = @(Get-Process -Name 'sonda-*' -ErrorAction SilentlyContinue | Where-Object {
+            $_.Id -ne $propio -and $_.Path -and $_.Path.StartsWith($prefijo, [StringComparison]::OrdinalIgnoreCase) })
+        foreach ($p in $vivas) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue }
+        foreach ($p in $vivas) { $p.WaitForExit(10000) | Out-Null }
         if (Test-Path -LiteralPath $homeDir) {
-            Get-ChildItem -LiteralPath $homeDir -Filter 'sonda-*.exe' | Remove-Item -Force -ErrorAction SilentlyContinue
+            Get-ChildItem -LiteralPath $homeDir -Filter 'sonda-*.exe' | Where-Object FullName -ne $env:SBOM_SETUP_SOURCE |
+                Remove-Item -Force -ErrorAction SilentlyContinue
+        }
+        # Un programa no puede borrarse mientras corre: si el desinstalador es el ejecutable instalado, lo borra un
+        # cmd aparte unos segundos después de que este proceso termine.
+        if ($env:SBOM_SETUP_SOURCE.StartsWith($prefijo, [StringComparison]::OrdinalIgnoreCase)) {
+            $cmd = Join-Path $env:SystemRoot 'System32\cmd.exe'
+            Start-Process -FilePath $cmd -WindowStyle Hidden -ArgumentList ('/d /c ping -n 6 127.0.0.1 >nul & del /f /q "{0}"' -f $env:SBOM_SETUP_SOURCE)
         }
         Write-Output 'Sonda desinstalada. Se conserva la identidad para una futura instalación.'
         exit 0
@@ -38,8 +57,17 @@ try {
     $config = Join-Path $homeDir 'config.json'
     $legacy = Join-Path ([Environment]::GetFolderPath('CommonApplicationData')) 'SBOM Probe\config.json'
     if (!(Test-Path -LiteralPath $config) -and (Test-Path -LiteralPath $legacy)) { $config = $legacy }
-    & $env:SBOM_SETUP_SOURCE enroll -profile $profileFile -config $config
-    if ($LASTEXITCODE -ne 0) { throw 'El perfil es inválido. Revise el cliente y los certificados.' }
+    # Con 'Stop', PowerShell 5.1 corta en la primera línea de stderr de un programa: se lee con 'Continue' para
+    # poder mostrar la causa que da la sonda (por ejemplo, que el equipo ya es de otro cliente).
+    $ErrorActionPreference = 'Continue'
+    $salida = @(& $env:SBOM_SETUP_SOURCE enroll -profile $profileFile -config $config 2>&1 | ForEach-Object { "$_" })
+    $codigo = $LASTEXITCODE
+    $ErrorActionPreference = 'Stop'
+    if ($codigo -ne 0) {
+        $causa = (($salida -join ' ') -replace '\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2} ', '').Trim()
+        if ($causa -match 'otro cliente') { throw $causa }
+        throw ('El perfil es inválido. Revise el cliente y los certificados. Detalle: ' + $causa)
+    }
     # A new path lets the previous worker finish until the new executable is in place.
     $next = Join-Path $homeDir ('sonda-' + [guid]::NewGuid().ToString('N') + '.exe')
     Copy-Item -LiteralPath $env:SBOM_SETUP_SOURCE -Destination $next

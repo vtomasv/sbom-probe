@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"time"
 )
 
@@ -39,7 +40,7 @@ func windowsInstaller(action string, args []string) error {
 		}
 	}
 	cmd := exec.Command(powershell(), "-NoProfile", "-STA", "-Command", installScript)
-	cmd.Env = append(os.Environ(), "SBOM_SETUP_ACTION="+action, "SBOM_SETUP_SOURCE="+self, "SBOM_SETUP_PROFILE="+profile)
+	cmd.Env = append(os.Environ(), "SBOM_SETUP_ACTION="+action, "SBOM_SETUP_SOURCE="+self, "SBOM_SETUP_PROFILE="+profile, "SBOM_SETUP_PID="+strconv.Itoa(os.Getpid()))
 	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
 	return cmd.Run()
 }
