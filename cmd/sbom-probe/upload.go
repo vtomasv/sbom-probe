@@ -72,44 +72,52 @@ func newClient(cfg settings) (*http.Client, string, error) {
 }
 
 func collectAndSend(ctx context.Context, cfg settings, machineID string, client *http.Client, token string) error {
+	_, err := sendCycle(ctx, cfg, machineID, client, token)
+	return err
+}
+
+// sendCycle entrega el reporte pendiente, si lo hay, o hace un inventario nuevo y lo entrega. Devuelve true cuando lo
+// que entregó fue un pendiente: ese reporte es de antes (por ejemplo, de la versión que se acaba de reemplazar), así
+// que quien llama debe hacer un inventario nuevo de inmediato en vez de esperar el intervalo completo.
+func sendCycle(ctx context.Context, cfg settings, machineID string, client *http.Client, token string) (bool, error) {
 	lock, err := acquireRunLock(filepath.Join(cfg.StateDir, "run.lock"))
 	if err != nil {
-		return fmt.Errorf("otra ejecución está activa: %w", err)
+		return false, fmt.Errorf("otra ejecución está activa: %w", err)
 	}
 	defer lock.Close()
 	outbox := filepath.Join(cfg.StateDir, "pending-report.json")
 	data, err := readFileLimited(outbox, 64*1024*1024)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
+		return false, err
 	}
 	if err == nil {
 		var pending report
 		if err := json.Unmarshal(data, &pending); err != nil || pending.ClientID != cfg.ClientID ||
 			pending.MachineID != machineID || !uuidV4.MatchString(pending.ReportID) {
-			return errors.New("reporte pendiente inválido o pertenece a otra identidad o cliente, revise pending-report.json")
+			return false, errors.New("reporte pendiente inválido o pertenece a otra identidad o cliente, revise pending-report.json")
 		}
 		if err := upload(ctx, client, cfg.Endpoint, token, data); err != nil {
-			return err
+			return false, err
 		}
 		if err := os.Remove(outbox); err != nil {
-			return err
+			return false, err
 		}
 		log.Printf("reporte pendiente entregado, máquina=%s", machineID)
-		return nil
+		return true, nil
 	}
 	scanCtx, cancel := context.WithTimeout(ctx, cfg.ScanLimit)
 	sbom, err := scan(scanCtx, cfg)
 	cancel()
 	if err != nil {
-		return err
+		return false, err
 	}
 	reportID, err := newID()
 	if err != nil {
-		return err
+		return false, err
 	}
 	hostname, err := os.Hostname()
 	if err != nil || hostname == "" {
-		return errors.New("no se pudo determinar hostname")
+		return false, errors.New("no se pudo determinar hostname")
 	}
 	payload := report{
 		SchemaVersion: 1, ReportID: reportID, MachineID: machineID, ClientID: cfg.ClientID,
@@ -118,22 +126,22 @@ func collectAndSend(ctx context.Context, cfg settings, machineID string, client 
 	}
 	data, err = json.Marshal(payload)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if len(data) > 64*1024*1024 {
-		return errors.New("el reporte supera 64 MiB")
+		return false, errors.New("el reporte supera 64 MiB")
 	}
 	if err := writeAtomic(outbox, data); err != nil {
-		return err
+		return false, err
 	}
 	if err := upload(ctx, client, cfg.Endpoint, token, data); err != nil {
-		return err
+		return false, err
 	}
 	if err := os.Remove(outbox); err != nil {
-		return err
+		return false, err
 	}
 	log.Printf("reporte entregado, cliente=%s máquina=%s reporte=%s", cfg.ClientID, machineID, reportID)
-	return nil
+	return false, nil
 }
 
 func writeAtomic(path string, data []byte) error {

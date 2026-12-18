@@ -78,18 +78,29 @@ func execute(args []string) error {
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
+	cycle := func(ctx context.Context) (bool, error) { return sendCycle(ctx, cfg, id, client, token) }
+	return runLoop(ctx, *watch, cfg.ScanInterval, cycle)
+}
+
+// runLoop corre ciclos de envío. Si un ciclo entregó un reporte pendiente (uno viejo que quedó sin enviar, por ejemplo
+// al actualizar la sonda), el siguiente ciclo parte de inmediato: si no, el primer inventario de la versión nueva
+// esperaría el intervalo completo.
+func runLoop(ctx context.Context, watch bool, interval time.Duration, cycle func(context.Context) (bool, error)) error {
 	retry := time.Minute
 	for {
-		err := collectAndSend(ctx, cfg, id, client, token)
+		pending, err := cycle(ctx)
 		if ctx.Err() != nil {
 			return nil
 		}
-		if !*watch {
+		if err == nil && pending {
+			continue
+		}
+		if !watch {
 			return err
 		}
-		delay := cfg.ScanInterval
+		delay := interval
 		if err != nil {
-			delay = min(retry, cfg.ScanInterval)
+			delay = min(retry, interval)
 			retry = min(15*time.Minute, 2*retry)
 			log.Printf("falló el ciclo, nuevo intento en %s: %v", delay, err)
 		} else {

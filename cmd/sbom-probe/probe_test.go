@@ -199,3 +199,33 @@ func TestPendingReportResentWithoutSyft(t *testing.T) {
 		t.Fatal("bad Windows default")
 	}
 }
+
+// Al actualizar, la sonda nueva puede encontrar el reporte pendiente de la anterior: lo entrega y hace su propio
+// inventario de inmediato, sin esperar el intervalo (con -watch y sin él).
+func TestPendienteEntregadoSigueConInventarioNuevo(t *testing.T) {
+	for _, watch := range []bool{false, true} {
+		ctx, cancel := context.WithCancel(context.Background())
+		llamadas := 0
+		ciclo := func(context.Context) (bool, error) {
+			llamadas++
+			if llamadas == 1 {
+				return true, nil
+			}
+			if watch {
+				cancel()
+			}
+			return false, nil
+		}
+		inicio := time.Now()
+		if err := runLoop(ctx, watch, 24*time.Hour, ciclo); err != nil {
+			t.Fatal(err)
+		}
+		cancel()
+		if llamadas != 2 {
+			t.Fatalf("watch=%v: %d ciclos, se esperaban 2", watch, llamadas)
+		}
+		if time.Since(inicio) > 5*time.Second {
+			t.Fatalf("watch=%v: esperó el intervalo antes del inventario nuevo", watch)
+		}
+	}
+}
