@@ -5,6 +5,7 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -227,5 +228,46 @@ func TestPendienteEntregadoSigueConInventarioNuevo(t *testing.T) {
 		if time.Since(inicio) > 5*time.Second {
 			t.Fatalf("watch=%v: esperó el intervalo antes del inventario nuevo", watch)
 		}
+	}
+}
+
+// Si el equipo cambió de cliente y quedó un pendiente del cliente anterior, ese reporte no se entrega ni bloquea los
+// siguientes: se aparta con otro nombre y la sonda sigue.
+func TestPendienteDeOtroClienteSeAparta(t *testing.T) {
+	dir := t.TempDir()
+	machineID, err := getMachineID(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reportID, _ := newID()
+	data, _ := json.Marshal(report{ClientID: "client-a", MachineID: machineID, ReportID: reportID})
+	path := filepath.Join(dir, "pending-report.json")
+	if err := writeAtomic(path, data); err != nil {
+		t.Fatal(err)
+	}
+	var anterior bool
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		if strings.Contains(string(body), reportID) {
+			anterior = true
+		}
+		w.WriteHeader(http.StatusCreated)
+	}))
+	defer server.Close()
+	client, token := testClient(t, server)
+	cfg := settings{configFile: configFile{ClientID: "client-b", StateDir: dir, ScanPath: t.TempDir(), SyftPath: "does-not-exist"},
+		Endpoint: server.URL, ScanLimit: time.Minute}
+	_, _ = sendCycle(context.Background(), cfg, machineID, client, token) // el inventario nuevo puede fallar en la prueba
+	if anterior {
+		t.Fatal("se entregó el reporte del cliente anterior")
+	}
+	if _, err := os.Stat(path); err == nil {
+		if again, _ := os.ReadFile(path); strings.Contains(string(again), reportID) {
+			t.Fatal("el pendiente del cliente anterior sigue bloqueando")
+		}
+	}
+	apartados, _ := filepath.Glob(filepath.Join(dir, "pending-report.rechazado-*.json"))
+	if len(apartados) != 1 {
+		t.Fatalf("pendiente no apartado: %v", apartados)
 	}
 }

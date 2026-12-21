@@ -90,12 +90,19 @@ func sendCycle(ctx context.Context, cfg settings, machineID string, client *http
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return false, err
 	}
-	if err == nil {
-		var pending report
-		if err := json.Unmarshal(data, &pending); err != nil || pending.ClientID != cfg.ClientID ||
-			pending.MachineID != machineID || !uuidV4.MatchString(pending.ReportID) {
-			return false, errors.New("reporte pendiente inválido o pertenece a otra identidad o cliente, revise pending-report.json")
+	var pending report
+	if err == nil && (json.Unmarshal(data, &pending) != nil || pending.ClientID != cfg.ClientID ||
+		pending.MachineID != machineID || !uuidV4.MatchString(pending.ReportID)) {
+		// Un pendiente que no es de este cliente o de esta identidad (por ejemplo, tras cambiar el equipo de cliente)
+		// no se puede entregar nunca: se aparta con otro nombre para no bloquear los reportes siguientes.
+		aside := filepath.Join(cfg.StateDir, "pending-report.rechazado-"+time.Now().UTC().Format("20060102T150405Z")+".json")
+		if err := os.Rename(outbox, aside); err != nil {
+			return false, err
 		}
+		log.Printf("reporte pendiente de otro cliente o identidad apartado en %s; se hace un inventario nuevo", aside)
+		err = os.ErrNotExist
+	}
+	if err == nil {
 		if err := upload(ctx, client, cfg.Endpoint, token, data); err != nil {
 			return false, err
 		}
