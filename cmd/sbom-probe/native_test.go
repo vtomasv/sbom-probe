@@ -380,4 +380,29 @@ func TestEnrollValidatesBeforePublishing(t *testing.T) {
 	if id2, err := getMachineID(cfg.StateDir); err != nil || id2 != id {
 		t.Fatal("identidad rotada")
 	}
+	// Cambio de cliente: se rechaza con la causa y el camino para hacerlo, sin tocar la configuración.
+	p.ClientID = "otro"
+	write()
+	original, _ = os.ReadFile(target)
+	err = enroll(source, target)
+	if err == nil || !strings.Contains(err.Error(), "otro cliente (cliente)") ||
+		!strings.Contains(err.Error(), "del cliente otro") || !strings.Contains(err.Error(), target) {
+		t.Fatalf("mensaje de cambio de cliente: %v", err)
+	}
+	if current, _ := os.ReadFile(target); string(current) != string(original) {
+		t.Fatal("configuración cambiada al rechazar otro cliente")
+	}
+	// El camino que indica el mensaje funciona y conserva la identidad del equipo.
+	if err := os.Remove(target); err != nil {
+		t.Fatal(err)
+	}
+	if err := enroll(source, target); err != nil {
+		t.Fatal(err)
+	}
+	if cfg, err = readConfig(target); err != nil || cfg.ClientID != "otro" {
+		t.Fatalf("cliente nuevo: %v", err)
+	}
+	if id3, err := getMachineID(cfg.StateDir); err != nil || id3 != id {
+		t.Fatal("identidad rotada al cambiar de cliente")
+	}
 }

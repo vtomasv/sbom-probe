@@ -26,6 +26,8 @@ type windowsFacts struct {
 	ProductType     *int            `json:"product_type"`
 	Chassis         []int           `json:"chassis"`
 	Office          *windowsOffice  `json:"office"`
+	// Packages son los nombres completos de los paquetes de la Tienda (AppX/MSIX) del repositorio de paquetes.
+	Packages []string `json:"packages"`
 }
 
 // windowsCIM es lo que entrega el script de CIM: lo único que el registro no tiene.
@@ -228,5 +230,65 @@ func joinKB(values []string) string {
 
 // windowsComponents pasa los hechos del script al sistema operativo y los programas del documento.
 func windowsComponents(facts windowsFacts) (*osComponent, []inventoryComponent) {
-	return windowsSystem(facts), windowsPrograms(facts.Sources)
+	return windowsSystem(facts), append(windowsPrograms(facts.Sources), windowsPackages(facts.Packages)...)
+}
+
+// windowsPackages convierte los paquetes de la Tienda (AppX/MSIX: Teams y Outlook nuevos, OneDrive, apps de la
+// Tienda) en programas. El nombre completo es <nombre>_<versión>_<arquitectura>_<recurso>_<editor>. Quedan fuera los
+// paquetes de recursos (idioma, escala), que no son programas. Windows deja en el repositorio la versión anterior
+// hasta limpiarla (verificado el 17-12 con Teams: dos versiones registradas y Get-AppxPackage muestra solo la nueva),
+// así que de cada paquete (nombre y editor) va solo la versión más alta. Un nombre que no calza no se adivina.
+func windowsPackages(fullNames []string) []inventoryComponent {
+	type pkg struct{ name, version, arch, publisher string }
+	best := map[string]pkg{}
+	for _, full := range fullNames {
+		parts := strings.Split(strings.TrimSpace(full), "_")
+		if len(parts) != 5 || parts[0] == "" || parts[1] == "" || parts[4] == "" || parts[3] != "" {
+			continue
+		}
+		candidate := pkg{parts[0], parts[1], parts[2], parts[4]}
+		key := strings.ToLower(candidate.name + "_" + candidate.publisher)
+		if current, ok := best[key]; !ok || compareVersions(candidate.version, current.version) > 0 {
+			best[key] = candidate
+		}
+	}
+	keys := make([]string, 0, len(best))
+	for key := range best {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	programs := make([]inventoryComponent, 0, len(keys))
+	for _, key := range keys {
+		p := best[key]
+		program := inventoryComponent{Type: "application", Name: p.name, Version: p.version,
+			Properties: []property{{Name: windowsPrefix + "source", Value: "appx"},
+				{Name: windowsPrefix + "appx:publisher_id", Value: p.publisher}}}
+		if p.arch != "" {
+			program.Properties = append(program.Properties, property{Name: windowsPrefix + "appx:architecture", Value: p.arch})
+		}
+		programs = append(programs, program)
+	}
+	return programs
+}
+
+// compareVersions compara versiones de paquete (cuatro números separados por punto); una parte que no es número
+// vale 0. Devuelve -1, 0 o 1.
+func compareVersions(a, b string) int {
+	pa, pb := strings.Split(a, "."), strings.Split(b, ".")
+	for i := 0; i < len(pa) || i < len(pb); i++ {
+		var x, y int
+		if i < len(pa) {
+			x, _ = strconv.Atoi(pa[i])
+		}
+		if i < len(pb) {
+			y, _ = strconv.Atoi(pb[i])
+		}
+		if x != y {
+			if x < y {
+				return -1
+			}
+			return 1
+		}
+	}
+	return 0
 }
