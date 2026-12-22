@@ -132,6 +132,11 @@ def main(paquete, servidor, arquitectura, evidencia=None):
                 print("Desinstalación limpia: sin procesos ni ejecutables de la sonda.",flush=True)
             else:
                 subprocess.run(["sudo","dpkg","-r","sbom-probe"],check=True)
+                identidad=subprocess.run(["sudo","find","/etc/sbom-probe","-name","machine-id"],capture_output=True,text=True).stdout
+                assert identidad.strip(), "Desinstalar (remove) debe conservar la identidad"
+                subprocess.run(["sudo","dpkg","-P","sbom-probe"],check=True)
+                assert subprocess.run(["sudo","test","-e","/etc/sbom-probe"]).returncode!=0, "Purgar debe borrar /etc/sbom-probe"
+                print("Desinstalación limpia: remove conserva la identidad y purge no deja configuración.",flush=True)
 
 
 if __name__=="__main__":

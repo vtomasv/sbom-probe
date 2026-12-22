@@ -34,6 +34,12 @@ PRERM = b"""#!/bin/sh
 set -e
 if [ "$1" = remove ] && [ -d /run/systemd/system ]; then systemctl disable --now sbom-probe.service; fi
 """
+# Al desinstalar (remove) se conservan la configuración y la identidad en /etc/sbom-probe para reinstalar, igual que
+# en Windows. Purgar (purge) es pedir que no quede nada: se borra la carpeta, que incluye la llave y el token del cliente.
+POSTRM = b"""#!/bin/sh
+set -e
+if [ "$1" = purge ]; then rm -rf /etc/sbom-probe; fi
+"""
 MANIFEST = '''<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
 <assemblyIdentity name="SBOM.Probe.Setup" version="1.0.0.0" type="win32"/>
 <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3"><security><requestedPrivileges>
@@ -68,7 +74,8 @@ Section: admin
 Priority: optional
 Description: Sonda de inventario CycloneDX para el monitor SBOM
 """
-    control_tar = tar([("control", 0o644, control.encode()), ("postinst", 0o755, POSTINST), ("prerm", 0o755, PRERM)])
+    control_tar = tar([("control", 0o644, control.encode()), ("postinst", 0o755, POSTINST), ("prerm", 0o755, PRERM),
+                       ("postrm", 0o755, POSTRM)])
     data_tar = tar([("opt/sbom-probe/sbom-probe", 0o755, exe.read_bytes()),
                     ("usr/sbin/sbom-probe-activar", 0o755, ACTIVAR),
                     ("lib/systemd/system/sbom-probe.service", 0o644, UNIT)])
