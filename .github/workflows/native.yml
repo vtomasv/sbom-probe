@@ -22,6 +22,14 @@ jobs:
           sudo apt-get install -y llvm
           python3 installer/native.py
           mv dist/native/SHA256SUMS dist/native/SHA256SUMS-native
+      - name: Inventario RPM en sistemas de verdad
+        # El modo nativo cuenta lo mismo que rpm -qa en la familia Red Hat, Amazon Linux y SUSE.
+        run: |
+          CGO_ENABLED=0 go test -c -o sonda.test ./cmd/sbom-probe
+          for imagen in rockylinux/rockylinux:9 redhat/ubi8 amazonlinux:2023 opensuse/leap:15.6; do
+            docker run --rm --network none -v "$PWD/sonda.test:/sonda.test:ro" "$imagen" /sonda.test -test.v -test.run 'TestRPMInventoryEnEsteEquipo$' | tee salida.txt
+            grep -q -- '--- PASS: TestRPMInventoryEnEsteEquipo' salida.txt
+          done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: native-installers
