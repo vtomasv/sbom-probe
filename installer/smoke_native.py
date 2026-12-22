@@ -108,6 +108,20 @@ def main(paquete, servidor, arquitectura, evidencia=None):
                 ids.append((uuid.UUID(r["machine_id"]),uuid.UUID(r["report_id"])))
                 print(f"Instalación {vez}: {r['os']} {r['arch']}, {len(componentes)} componentes, mTLS confirmado.",flush=True)
             assert ids[0][0]==ids[1][0] and ids[0][1]!=ids[1][1], "Identidad o repetición incorrecta"
+            # Dos inscripciones dejan una sola copia de la llave y el token.
+            if WINDOWS:
+                base=Path(os.environ["ProgramFiles"])/"Monitor SBOM"
+                perfiles=list(base.glob("perfil-*"))
+            else:
+                base=Path("/etc/sbom-probe")
+                perfiles=subprocess.run(["sudo","find",str(base),"-maxdepth","1","-name","perfil-*"],capture_output=True,text=True).stdout.split()
+            assert len(perfiles)==1, f"Copias de credenciales tras reinstalar: {perfiles}"
+            if WINDOWS:
+                registro=(base/"sonda.log").read_text(encoding="utf-8",errors="replace")
+                assert "reporte entregado" in registro, "El registro de Windows no muestra la entrega"
+                with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE,r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\MonitorSBOMProbe") as k:
+                    assert winreg.QueryValueEx(k,"Publisher")[0]=="EGS Latam", "Falta el editor en Aplicaciones"
+                print("Registro sonda.log con la entrega, editor en Aplicaciones y una sola copia de credenciales.",flush=True)
             if evidencia:
                 evidencia.write_bytes(contenido)
         finally:
@@ -129,6 +143,9 @@ def main(paquete, servidor, arquitectura, evidencia=None):
                     time.sleep(1)
                 assert vivos=="0", f"Quedan {vivos} procesos de la sonda tras desinstalar"
                 assert not restos, f"Quedan ejecutables tras desinstalar: {restos}"
+                credenciales=[p.name for p in carpeta.iterdir() if p.name=="config.json" or p.name.startswith("perfil-")]
+                assert not credenciales, f"Quedan configuración o credenciales tras desinstalar: {credenciales}"
+                assert (carpeta/"state"/"machine-id").is_file(), "Desinstalar debe conservar la identidad"
                 print("Desinstalación limpia: sin procesos ni ejecutables de la sonda.",flush=True)
             else:
                 subprocess.run(["sudo","dpkg","-r","sbom-probe"],check=True)

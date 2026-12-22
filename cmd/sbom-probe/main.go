@@ -54,11 +54,20 @@ func execute(args []string) error {
 	}
 	path := flags.String("config", defaultConfig, "Ruta del archivo JSON")
 	watch := flags.Bool("watch", false, "Repetir según interval")
+	logPath := flags.String("log", "", "Archivo de registro; al pasar 1 MiB se renombra a .1 y se sigue en uno nuevo")
 	if err := flags.Parse(args[1:]); err != nil {
 		return err
 	}
 	if len(flags.Args()) > 0 {
 		return errors.New("argumentos posicionales inesperados")
+	}
+	if *logPath != "" {
+		file, err := openLog(*logPath, logLimit)
+		if err != nil {
+			return fmt.Errorf("abrir registro: %w", err)
+		}
+		log.SetOutput(file) // no se cierra: el error final de main también va al registro
+		log.Printf("sonda %s: %s", version, strings.Join(args, " "))
 	}
 	cfg, err := readConfig(*path)
 	if err != nil {
@@ -98,14 +107,8 @@ func runLoop(ctx context.Context, watch bool, interval time.Duration, cycle func
 		if !watch {
 			return err
 		}
-		delay := interval
-		if err != nil {
-			delay = min(retry, interval)
-			retry = min(15*time.Minute, 2*retry)
-			log.Printf("falló el ciclo, nuevo intento en %s: %v", delay, err)
-		} else {
-			retry = time.Minute
-		}
+		var delay time.Duration
+		delay, retry = nextDelay(err, interval, retry)
 		timer := time.NewTimer(delay)
 		select {
 		case <-ctx.Done():
@@ -113,5 +116,23 @@ func runLoop(ctx context.Context, watch bool, interval time.Duration, cycle func
 			return nil
 		case <-timer.C:
 		}
+	}
+}
+
+// nextDelay dice cuánto esperar después de un ciclo y el siguiente tope de reintento. Una falla común (sin red, el
+// servidor caído) reintenta de 1 a 15 minutos; un reporte rechazado para siempre ya se apartó, así que se espera el
+// intervalo completo para no repetir un inventario que el servidor volvería a rechazar.
+func nextDelay(err error, interval, retry time.Duration) (time.Duration, time.Duration) {
+	var rejected rejectedError
+	switch {
+	case err == nil:
+		return interval, time.Minute
+	case errors.As(err, &rejected):
+		log.Printf("%v; próximo inventario en %s", err, interval)
+		return interval, time.Minute
+	default:
+		delay := min(retry, interval)
+		log.Printf("falló el ciclo, nuevo intento en %s: %v", delay, err)
+		return delay, min(15*time.Minute, 2*retry)
 	}
 }

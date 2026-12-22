@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strings"
 	"time"
 	"unicode"
@@ -31,6 +32,60 @@ type report struct {
 	Source        string          `json:"source"`
 	Metadata      metadata        `json:"metadata"`
 	SBOM          json.RawMessage `json:"sbom"`
+}
+
+// rejectedError es un rechazo del servidor que no cambia al reintentar el mismo reporte: sobre inválido (400), mismo
+// report_id con otro contenido (409), demasiado grande (413) o tipo de contenido (415). Ese reporte se aparta para no
+// bloquear los siguientes y el próximo inventario espera el intervalo completo. Un 401 o un 403 no entran: pueden ser
+// pasajeros (por ejemplo, el caché del autorizador con una llave nueva) y el reporte sigue pendiente.
+type rejectedError struct{ status int }
+
+func (e rejectedError) Error() string {
+	return fmt.Sprintf("el servidor rechazó el reporte (HTTP %d); se apartó y no se reintentará", e.status)
+}
+
+func permanentRejection(status int) bool {
+	switch status {
+	case http.StatusBadRequest, http.StatusConflict, http.StatusRequestEntityTooLarge, http.StatusUnsupportedMediaType:
+		return true
+	}
+	return false
+}
+
+// maxSetAside es cuántos reportes apartados se conservan para revisarlos; los más antiguos se borran.
+const maxSetAside = 5
+
+// setAside aparta el reporte pendiente con otro nombre y deja solo los maxSetAside más recientes.
+func setAside(outbox string) (string, error) {
+	aside := filepath.Join(filepath.Dir(outbox), "pending-report.rechazado-"+time.Now().UTC().Format("20060102T150405.000000000Z")+".json")
+	if err := os.Rename(outbox, aside); err != nil {
+		return "", err
+	}
+	old, _ := filepath.Glob(filepath.Join(filepath.Dir(outbox), "pending-report.rechazado-*.json"))
+	sort.Strings(old)
+	for len(old) > maxSetAside {
+		_ = os.Remove(old[0])
+		old = old[1:]
+	}
+	return aside, nil
+}
+
+// deliver entrega el reporte guardado en outbox y lo borra. Si el servidor lo rechaza para siempre, lo aparta.
+func deliver(ctx context.Context, client *http.Client, cfg settings, token, outbox string, data []byte) error {
+	err := upload(ctx, client, cfg.Endpoint, token, data)
+	var rejected rejectedError
+	if errors.As(err, &rejected) {
+		aside, moveErr := setAside(outbox)
+		if moveErr != nil {
+			return moveErr
+		}
+		log.Printf("reporte rechazado por el servidor (HTTP %d), apartado en %s", rejected.status, aside)
+		return err
+	}
+	if err != nil {
+		return err
+	}
+	return os.Remove(outbox)
 }
 
 func newClient(cfg settings) (*http.Client, string, error) {
@@ -95,18 +150,15 @@ func sendCycle(ctx context.Context, cfg settings, machineID string, client *http
 		pending.MachineID != machineID || !uuidV4.MatchString(pending.ReportID)) {
 		// Un pendiente que no es de este cliente o de esta identidad (por ejemplo, tras cambiar el equipo de cliente)
 		// no se puede entregar nunca: se aparta con otro nombre para no bloquear los reportes siguientes.
-		aside := filepath.Join(cfg.StateDir, "pending-report.rechazado-"+time.Now().UTC().Format("20060102T150405Z")+".json")
-		if err := os.Rename(outbox, aside); err != nil {
-			return false, err
+		aside, moveErr := setAside(outbox)
+		if moveErr != nil {
+			return false, moveErr
 		}
 		log.Printf("reporte pendiente de otro cliente o identidad apartado en %s; se hace un inventario nuevo", aside)
 		err = os.ErrNotExist
 	}
 	if err == nil {
-		if err := upload(ctx, client, cfg.Endpoint, token, data); err != nil {
-			return false, err
-		}
-		if err := os.Remove(outbox); err != nil {
+		if err := deliver(ctx, client, cfg, token, outbox, data); err != nil {
 			return false, err
 		}
 		log.Printf("reporte pendiente entregado, máquina=%s", machineID)
@@ -141,10 +193,7 @@ func sendCycle(ctx context.Context, cfg settings, machineID string, client *http
 	if err := writeAtomic(outbox, data); err != nil {
 		return false, err
 	}
-	if err := upload(ctx, client, cfg.Endpoint, token, data); err != nil {
-		return false, err
-	}
-	if err := os.Remove(outbox); err != nil {
+	if err := deliver(ctx, client, cfg, token, outbox, data); err != nil {
 		return false, err
 	}
 	log.Printf("reporte entregado, cliente=%s máquina=%s reporte=%s", cfg.ClientID, machineID, reportID)
@@ -185,6 +234,9 @@ func upload(ctx context.Context, client *http.Client, endpoint, token string, da
 			_ = response.Body.Close()
 			if response.StatusCode == http.StatusOK || response.StatusCode == http.StatusCreated {
 				return nil
+			}
+			if permanentRejection(response.StatusCode) {
+				return rejectedError{status: response.StatusCode}
 			}
 			lastError = fmt.Errorf("el servidor respondió HTTP %d", response.StatusCode)
 			if response.StatusCode != http.StatusTooManyRequests && response.StatusCode < 500 {

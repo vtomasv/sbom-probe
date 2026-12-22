@@ -5,7 +5,7 @@ import (
 	_ "embed"
 	"encoding/json"
 	"errors"
-	"fmt"
+	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -18,6 +18,10 @@ var installScript string
 
 //go:embed windows_inventory.ps1
 var inventoryScript string
+
+// publisher es el editor que muestra Aplicaciones de Windows. native.py lo fija con -ldflags, igual que los datos de
+// versión del ejecutable.
+var publisher = "EGS Latam"
 
 func powershell() string {
 	return filepath.Join(os.Getenv("SystemRoot"), "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
@@ -40,7 +44,7 @@ func windowsInstaller(action string, args []string) error {
 		}
 	}
 	cmd := exec.Command(powershell(), "-NoProfile", "-STA", "-Command", installScript)
-	cmd.Env = append(os.Environ(), "SBOM_SETUP_ACTION="+action, "SBOM_SETUP_SOURCE="+self, "SBOM_SETUP_PROFILE="+profile, "SBOM_SETUP_PID="+strconv.Itoa(os.Getpid()))
+	cmd.Env = append(os.Environ(), "SBOM_SETUP_ACTION="+action, "SBOM_SETUP_SOURCE="+self, "SBOM_SETUP_PROFILE="+profile, "SBOM_SETUP_PID="+strconv.Itoa(os.Getpid()), "SBOM_SETUP_PUBLISHER="+publisher)
 	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
 	return cmd.Run()
 }
@@ -66,12 +70,12 @@ func readCIM(ctx context.Context) *windowsCIM {
 	stderr := &boundedBuffer{limit: 64 * 1024}
 	cmd.Stdout, cmd.Stderr = output, stderr
 	if err := cmd.Run(); err != nil {
-		fmt.Fprintf(os.Stderr, "aviso: inventario sin KB ni chasis: CIM no respondió (%v)\n", err)
+		log.Printf("aviso: inventario sin KB ni chasis: CIM no respondió (%v)", err)
 		return nil
 	}
 	var cim windowsCIM
 	if err := json.Unmarshal(output.Bytes(), &cim); err != nil {
-		fmt.Fprintf(os.Stderr, "aviso: inventario sin KB ni chasis: %v\n", err)
+		log.Printf("aviso: inventario sin KB ni chasis: %v", err)
 		return nil
 	}
 	return &cim
