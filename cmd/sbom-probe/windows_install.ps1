@@ -24,13 +24,21 @@ try {
             Get-ChildItem -LiteralPath $homeDir -Filter 'sonda-*.exe' | Where-Object FullName -ne $env:SBOM_SETUP_SOURCE |
                 Remove-Item -Force -ErrorAction SilentlyContinue
         }
+        # La configuración y las credenciales (llave y token, que son los mismos en todos los equipos del cliente) no
+        # sirven para reinstalar, porque el instalador siempre inscribe con un equipo.sbom: se borran. Queda solo
+        # state\, con la identidad del equipo, como en Linux y macOS.
+        if (Test-Path -LiteralPath $homeDir) {
+            Get-ChildItem -LiteralPath $homeDir -Force | Where-Object {
+                $_.Name -in @('config.json','enroll.lock') -or $_.Name -like 'perfil-*' -or $_.Name -like '.enroll-*' -or $_.Name -like 'sonda.log*' } |
+                Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+        }
         # Un programa no puede borrarse mientras corre: si el desinstalador es el ejecutable instalado, lo borra un
         # cmd aparte unos segundos después de que este proceso termine.
         if ($env:SBOM_SETUP_SOURCE.StartsWith($prefijo, [StringComparison]::OrdinalIgnoreCase)) {
             $cmd = Join-Path $env:SystemRoot 'System32\cmd.exe'
             Start-Process -FilePath $cmd -WindowStyle Hidden -ArgumentList ('/d /c ping -n 6 127.0.0.1 >nul & del /f /q "{0}"' -f $env:SBOM_SETUP_SOURCE)
         }
-        Write-Output 'Sonda desinstalada. Se conserva la identidad para una futura instalación.'
+        Write-Output 'Sonda desinstalada. Se borraron la configuración y las credenciales; se conserva la identidad del equipo.'
         exit 0
     }
     $profileFile = $env:SBOM_SETUP_PROFILE
@@ -71,7 +79,7 @@ try {
     # A new path lets the previous worker finish until the new executable is in place.
     $next = Join-Path $homeDir ('sonda-' + [guid]::NewGuid().ToString('N') + '.exe')
     Copy-Item -LiteralPath $env:SBOM_SETUP_SOURCE -Destination $next
-    $action = New-ScheduledTaskAction -Execute $next -Argument ('run -watch -config "{0}"' -f $config) -WorkingDirectory $homeDir
+    $action = New-ScheduledTaskAction -Execute $next -Argument ('run -watch -config "{0}" -log "{1}"' -f $config, (Join-Path $homeDir 'sonda.log')) -WorkingDirectory $homeDir
     $settings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -ExecutionTimeLimit ([TimeSpan]::Zero) -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1)
     $name = 'SBOM Probe'
     $old = Get-ScheduledTask -TaskName $name -TaskPath '\' -ErrorAction SilentlyContinue
@@ -86,6 +94,12 @@ try {
     Set-ItemProperty $registro DisplayName 'Sonda Monitor SBOM'
     Set-ItemProperty $registro DisplayVersion ((& $next version) | Out-String).Trim()
     Set-ItemProperty $registro UninstallString ('"{0}" uninstall' -f $next)
+    Set-ItemProperty $registro Publisher $env:SBOM_SETUP_PUBLISHER
+    Set-ItemProperty $registro DisplayIcon $next
+    Set-ItemProperty $registro InstallLocation $homeDir
+    Set-ItemProperty $registro EstimatedSize ([int][Math]::Ceiling((Get-Item -LiteralPath $next).Length / 1KB)) -Type DWord
+    Set-ItemProperty $registro NoModify 1 -Type DWord
+    Set-ItemProperty $registro NoRepair 1 -Type DWord
     Get-ChildItem -LiteralPath $homeDir -Filter 'sonda-*.exe' | Where-Object FullName -ne $next | Remove-Item -Force -ErrorAction SilentlyContinue
     Write-Output 'Sonda instalada. El primer inventario se envía en segundo plano.'
     if ([Environment]::UserInteractive -and $env:SBOM_SETUP_QUIET -ne '1') { [void][Windows.Forms.MessageBox]::Show('Sonda instalada. El primer inventario se envía en segundo plano.','Monitor SBOM') }

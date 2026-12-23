@@ -3,6 +3,7 @@ import argparse
 import hashlib
 import io
 import os
+import re
 from pathlib import Path, PurePosixPath
 import shutil
 import subprocess
@@ -34,11 +35,55 @@ PRERM = b"""#!/bin/sh
 set -e
 if [ "$1" = remove ] && [ -d /run/systemd/system ]; then systemctl disable --now sbom-probe.service; fi
 """
+# Al desinstalar (remove) se conservan la configuración y la identidad en /etc/sbom-probe para reinstalar, igual que
+# en Windows. Purgar (purge) es pedir que no quede nada: se borra la carpeta, que incluye la llave y el token del cliente.
+POSTRM = b"""#!/bin/sh
+set -e
+if [ "$1" = purge ]; then rm -rf /etc/sbom-probe; fi
+"""
+# Editor de la sonda: lo muestran Aplicaciones de Windows (setup_windows.go), los datos de versión del .exe y el .deb.
+PUBLISHER = "EGS Latam"
+MAINTAINER = f"{PUBLISHER} <contacto@egs.cl>"
+PRODUCT = "Sonda Monitor SBOM"
 MANIFEST = '''<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
 <assemblyIdentity name="SBOM.Probe.Setup" version="1.0.0.0" type="win32"/>
 <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3"><security><requestedPrivileges>
 <requestedExecutionLevel level="requireAdministrator" uiAccess="false"/>
 </requestedPrivileges></security></trustInfo></assembly>'''
+
+
+def version_info(version, filename):
+    """Bloque VERSIONINFO del .exe: Propiedades > Detalles y lo que leen los antivirus junto con la firma."""
+    numbers = [int(x) for x in re.match(r"(\d+)\.(\d+)\.(\d+)", version).groups()] + [0]
+    quad = ",".join(str(n) for n in numbers)
+    values = {"CompanyName": PUBLISHER, "FileDescription": PRODUCT, "FileVersion": version, "InternalName": "sbom-probe",
+              "OriginalFilename": filename, "ProductName": PRODUCT, "ProductVersion": version}
+    for value in values.values():
+        if not value.isascii() or '"' in value:
+            raise ValueError(f"valor no apto para VERSIONINFO: {value!r}")
+    strings = "\n".join(f'      VALUE "{key}", "{value}"' for key, value in values.items())
+    return f"""1 VERSIONINFO
+FILEVERSION {quad}
+PRODUCTVERSION {quad}
+FILEFLAGSMASK 0x3f
+FILEFLAGS 0x0
+FILEOS 0x40004
+FILETYPE 0x1
+FILESUBTYPE 0x0
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "0c0a04b0"
+    BEGIN
+{strings}
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x0c0a, 1200
+  END
+END
+"""
 
 
 def tar(entries):
@@ -62,13 +107,14 @@ def deb(destination, exe, arch, version):
     control = f"""Package: sbom-probe
 Version: {version}
 Architecture: {arch}
-Maintainer: SBOM Monitor <soporte@localhost>
+Maintainer: {MAINTAINER}
 Depends: systemd
 Section: admin
 Priority: optional
 Description: Sonda de inventario CycloneDX para el monitor SBOM
 """
-    control_tar = tar([("control", 0o644, control.encode()), ("postinst", 0o755, POSTINST), ("prerm", 0o755, PRERM)])
+    control_tar = tar([("control", 0o644, control.encode()), ("postinst", 0o755, POSTINST), ("prerm", 0o755, PRERM),
+                       ("postrm", 0o755, POSTRM)])
     data_tar = tar([("opt/sbom-probe/sbom-probe", 0o755, exe.read_bytes()),
                     ("usr/sbin/sbom-probe-activar", 0o755, ACTIVAR),
                     ("lib/systemd/system/sbom-probe.service", 0o644, UNIT)])
@@ -91,13 +137,14 @@ def build(target, version, dist):
             shutil.copytree(ROOT / "cmd", project / "cmd")
             shutil.copy(ROOT / "go.mod", project)
             (work / "setup.manifest").write_text(MANIFEST, encoding="utf-8")
-            (work / "setup.rc").write_text('1 24 "setup.manifest"\n', encoding="ascii")
+            name = f"sbom-probe-setup-{version}-windows-{arch}.exe"
+            (work / "setup.rc").write_text('1 24 "setup.manifest"\n' + version_info(version, name), encoding="ascii")
             subprocess.run(["llvm-rc", "/fo", "setup.res", "setup.rc"], cwd=work, check=True)
             obj = project / "cmd/sbom-probe" / f"admin_windows_{arch}.syso"
             machine = {"amd64": "X64", "arm64": "ARM64"}[arch]
             subprocess.run(["llvm-cvtres", f"/machine:{machine}", f"/out:{obj}", "setup.res"], cwd=work, check=True)
         binary = work / "probe"
-        subprocess.run(["go", "build", "-trimpath", "-ldflags", f"-s -w -X main.version={version}",
+        subprocess.run(["go", "build", "-trimpath", "-ldflags", f"-s -w -X main.version={version} -X 'main.publisher={PUBLISHER}'",
                         "-o", binary, "./cmd/sbom-probe"], cwd=project, check=True, env=env)
         if system == "windows":
             path = dist / f"sbom-probe-setup-{version}-windows-{arch}.exe"

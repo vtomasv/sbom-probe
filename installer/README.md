@@ -27,6 +27,10 @@ Conserva `token_file` y `ca_file` con sus nombres relativos del ejemplo. Omite
 Syft incluidos en la instalación. Puedes ajustar `scan_path` (ruta absoluta), `scan_excludes`,
 `interval`, `scan_timeout`, `request_timeout` y `metadata` para cada ambiente.
 
+Con `"inventory_mode": "native"` la sonda no usa Syft: en Linux lee dpkg (Debian, Ubuntu) o, si no está, la base RPM
+con `rpm -qa` (Red Hat, Rocky, Alma, Oracle Linux, Amazon Linux, SUSE), en reportes de unos 200 bytes por paquete.
+Sin ese campo usa Syft, que en sistemas RPM lista también cada archivo de cada paquete (unos 17 KB por paquete).
+
 Ejecuta el instalador después de aprovisionar o clonar la máquina. El instalador
 crea un UUID local, conserva ese UUID en las actualizaciones y arranca la sonda
 con la cuenta de sistema para poder leer el mayor alcance posible. El alcance

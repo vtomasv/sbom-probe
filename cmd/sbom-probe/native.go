@@ -86,9 +86,9 @@ func nativeInventory(ctx context.Context, root string) (json.RawMessage, error) 
 		}
 		return buildDocument(nativeTool(), system, packages)
 	case "linux":
-		packages, system, err = debianInventory(ctx, root)
+		packages, system, err = linuxInventory(ctx, root)
 	default:
-		return nil, errors.New("el inventario nativo requiere Windows, macOS o Debian/Ubuntu; use el modo syft en este sistema")
+		return nil, errors.New("el inventario nativo requiere Windows, macOS o Linux con dpkg o rpm; use el modo syft en este sistema")
 	}
 	if err != nil {
 		return nil, err
@@ -138,15 +138,40 @@ func buildDocument(metadata *documentMetadata, system *osComponent, packages []i
 	return content, err
 }
 
+// linuxInventory lee dpkg si el equipo lo tiene (Debian, Ubuntu y derivadas) y, si no, la base RPM (Red Hat, Rocky,
+// Alma, Oracle, Amazon Linux, SUSE). Un equipo sin ninguna de las dos no tiene inventario nativo.
+func linuxInventory(ctx context.Context, root string) ([]inventoryComponent, *osComponent, error) {
+	if _, err := os.Stat(filepath.Join(root, "var/lib/dpkg/status")); err == nil {
+		return debianInventory(ctx, root)
+	}
+	if hasRPMDatabase(root) {
+		return rpmInventory(ctx, root)
+	}
+	return nil, nil, errors.New("no se encontró el inventario de paquetes: ni dpkg (/var/lib/dpkg/status) ni rpm (/var/lib/rpm)")
+}
+
 func debianInventory(ctx context.Context, root string) ([]inventoryComponent, *osComponent, error) {
 	status, err := os.Open(filepath.Join(root, "var/lib/dpkg/status"))
 	if err != nil {
 		return nil, nil, fmt.Errorf("abrir el inventario dpkg: %w", err)
 	}
 	defer status.Close()
-	file, err := os.Open(filepath.Join(root, "etc/os-release"))
+	release, err := readOSRelease(root)
 	if err != nil {
 		return nil, nil, err
+	}
+	packages, err := readDpkg(ctx, status, release["ID"], release["VERSION_ID"])
+	if err != nil {
+		return nil, nil, err
+	}
+	return packages, linuxSystem(release), nil
+}
+
+// readOSRelease lee /etc/os-release, que trae todo Linux con systemd.
+func readOSRelease(root string) (map[string]string, error) {
+	file, err := os.Open(filepath.Join(root, "etc/os-release"))
+	if err != nil {
+		return nil, err
 	}
 	defer file.Close()
 	release := make(map[string]string)
@@ -158,21 +183,21 @@ func debianInventory(ctx context.Context, root string) ([]inventoryComponent, *o
 		}
 	}
 	if err := scanner.Err(); err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	if release["ID"] == "" {
-		return nil, nil, errors.New("falta ID en os-release")
+		return nil, errors.New("falta ID en os-release")
 	}
-	packages, err := readDpkg(ctx, status, release["ID"], release["VERSION_ID"])
-	if err != nil {
-		return nil, nil, err
-	}
+	return release, nil
+}
+
+func linuxSystem(release map[string]string) *osComponent {
 	system := &osComponent{Type: "operating-system", BOMRef: "os:" + release["ID"], Name: release["ID"],
 		Version: release["VERSION_ID"], Description: release["PRETTY_NAME"]}
 	if system.Version != "" {
 		system.BOMRef += "@" + system.Version
 	}
-	return packages, system, nil
+	return system
 }
 
 func readDpkg(ctx context.Context, source io.Reader, distro, release string) ([]inventoryComponent, error) {

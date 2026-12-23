@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"path/filepath"
 )
@@ -115,5 +116,23 @@ func enroll(source, target string) error {
 		return err
 	}
 	published = true
+	removeOldProfiles(dir, staging)
 	return nil
+}
+
+// removeOldProfiles borra las carpetas perfil- de inscripciones anteriores. Cada inscripción (instalar de nuevo o
+// actualizar) escribe la llave y el token en una carpeta nueva; sin esto quedaría una copia más de las credenciales
+// del cliente por cada vez. La sonda que sigue corriendo ya las tiene leídas y no las vuelve a abrir.
+func removeOldProfiles(dir, current string) {
+	old, _ := filepath.Glob(filepath.Join(dir, "perfil-*"))
+	for _, path := range old {
+		if path == current {
+			continue
+		}
+		if info, err := os.Lstat(path); err == nil && info.IsDir() {
+			if err := os.RemoveAll(path); err != nil {
+				log.Printf("aviso: no se pudo borrar la inscripción anterior %s: %v", path, err)
+			}
+		}
+	}
 }
